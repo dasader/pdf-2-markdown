@@ -410,6 +410,8 @@ def test_build_converter_pipeline_options():
     assert fmt.pipeline_options.table_batch_size == 1
     # docling 기본값 4는 6코어 호스트에서 13% 손해였다. 가용 코어 수를 따라가야 한다.
     assert fmt.pipeline_options.accelerator_options.num_threads == convert._usable_cpus()
+    # PDF 외 백엔드로 새는 길을 막는다(보안 권고가 전부 비PDF 백엔드에 있다).
+    assert conv.allowed_formats == [InputFormat.PDF]
 
 
 def test_build_converter_skips_picture_crop_when_images_off():
@@ -1146,3 +1148,37 @@ def test_web_self_initializes_storage_without_worker(tmp_path, monkeypatch):
         r = c.get("/api/jobs")
         assert r.status_code == 200
         assert r.json() == {"jobs": [], "busy": False}
+
+
+# ── rev 9: PDF 텍스트 레이어 대조 교정 ──
+
+def test_rejoin_wraps_joins_only_attested_broken_words():
+    lines = ["평가 거버넌스 체계와 새로운 거버넌",      # 어절 중간에서 줄바꿈
+             "스 구축을 위한 정책 과제 도출 및 정책",    # 어절 경계에서 줄바꿈
+             "과제 이행, 그리고 정책 과제 점검 정책과제 끝"]
+    md = "평가 거버넌스 체계와 새로운 거버넌 스 구축을 위한 정책 과제 도출 및 정책 과제 이행"
+    out = convert._rejoin_wraps(md, lines)
+    assert "새로운 거버넌스 구축" in out
+    # "정책"·"과제"는 둘 다 홀로 쓰인 낱말 — "정책과제"가 문서에 있어도 붙이지 않는다
+    assert "및 정책 과제 이행" in out
+
+
+def test_drop_fake_numbers_keeps_real_ones():
+    lines = ["1. 연구의 내용 및 범위", "□ 과학기술분야 출연연의 변화", "내용을 중점적으로 분석"]
+    md = "1. 연구의 내용 및 범위\n2. □ 과학기술분야 출연연의 변화\n10. 용을 중점적으로 분석"
+    assert convert._drop_fake_numbers(md, lines) == (
+        "1. 연구의 내용 및 범위\n- □ 과학기술분야 출연연의 변화\n- 용을 중점적으로 분석")
+
+
+def test_merge_split_tables_same_header_only():
+    t = ["| 연번 | 내용 |", "|-|-|", "| 1 | 가 |", "", "| 연번 | 내용 |", "|-|-|", "| 2 | 나 |"]
+    assert convert._merge_split_tables(t) == ["| 연번 | 내용 |", "|-|-|", "| 1 | 가 |", "| 2 | 나 |"]
+    other = ["| 연번 | 내용 |", "|-|-|", "| 1 | 가 |", "", "| 구분 | 비고 |", "|-|-|", "| 2 | 나 |"]
+    assert convert._merge_split_tables(other) == other
+    apart = t[:3] + ["", "본문", ""] + t[4:]          # 사이에 본문이 있으면 별개의 표
+    assert convert._merge_split_tables(apart) == apart
+
+
+def test_postprocess_collapses_toc_leaders():
+    assert convert.postprocess("| 제4장 사례 분석·············| 70 |") == "| 제4장 사례 분석…| 70 |"
+    assert convert.postprocess("그런데…… 정말로") == "그런데…… 정말로"
