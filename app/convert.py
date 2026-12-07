@@ -71,7 +71,9 @@ def probe(path) -> tuple[int, int, float]:
 #   rev 8: 출력에 영향을 주는 의존성 고정(docling-parse 7.24.2 등, requirements.txt).
 #          그동안 docling-parse가 >=7.8.1로 떠 있어 빌드 시점마다 결과가 달랐다 —
 #          rev 7 캐시가 어느 버전으로 만들어졌는지 알 수 없어 버린다.
-CONVERTER_REV = 8
+#   rev 9: PDF 텍스트 레이어 대조 교정(줄바꿈으로 끊긴 어절 잇기, 지어낸 목록 번호 제거)
+#          + 쪽을 넘어 갈린 표 잇기 + 표 패딩 제거(compact_tables) + 목차 점선 접기
+CONVERTER_REV = 9
 
 
 def opts_hash(include_images: bool, include_tables_csv: bool) -> str:
@@ -336,6 +338,101 @@ def _tighten(md: str) -> str:
     return _YEAR.sub(r"'\1", md)
 
 
+# ── PDF 텍스트 레이어를 정답지로 쓰는 교정 ──────────────────────────────────────
+# docling은 텍스트 블록의 줄들을 무조건 공백으로 잇고, 목록 번호는 원문이 아니라 항목
+# 순번으로 새로 매긴다. 둘 다 마크다운만 봐서는 원래 어땠는지 알 수 없지만 PDF 텍스트
+# 레이어에는 답이 있다(줄 경계, 실제 번호). 2.156에서도 그대로라(실측) 버전업으로는
+# 안 풀린다.
+_HANGUL = re.compile(r"[가-힣]+")
+_HANGUL_TAIL, _HANGUL_HEAD = re.compile(r"[가-힣]+$"), re.compile(r"[가-힣]+")
+_OL_RE = re.compile(r"^( *)(\d+)\. (\S.*)$", re.M)
+
+
+def pdf_lines(path) -> list[str]:
+    doc = pypdfium2.PdfDocument(path)
+    try:
+        return [ln for i in range(len(doc))
+                for ln in doc[i].get_textpage().get_text_bounded().replace("\r", "").split("\n")]
+    finally:
+        doc.close()
+
+
+def _rejoin_wraps(md: str, lines: list[str]) -> str:
+    """어절 중간에서 줄이 바뀐 자리를 다시 붙인다("거버넌 스" → "거버넌스").
+
+    양쪽 정렬 본문·좁은 표 셀은 아무 음절에서나 줄이 바뀐다. 실측: 178p 연구보고서 한
+    편에 459곳. 줄 끝에 공백이 없다는 것만으로는 판별이 안 된다(줄 끝 공백을 아예 안
+    찍는 PDF가 있다) — 그래서 문서 자신의 어휘로 확인한다: 붙인 꼴이 줄 안쪽에 실제로
+    나오고, 끊긴 조각 중 하나는 홀로 쓰인 적이 없을 때만 잇는다. "정책 / 과제"처럼 둘 다
+    낱말인 자리는 원문에 공백이 있었을 수 있어 건드리지 않는다.
+    """
+    vocab = set()
+    for ln in lines:
+        vocab.update(_HANGUL.findall(ln)[1:-1])     # 줄 양끝 토막은 끊긴 조각일 수 있다
+    for a, b in zip(lines, lines[1:]):
+        x, y = _HANGUL_TAIL.search(a), _HANGUL_HEAD.match(b)
+        if x and y and x[0] + y[0] in vocab and not (x[0] in vocab and y[0] in vocab):
+            md = md.replace(a[-6:] + " " + b[:6], a[-6:] + b[:6])
+    return md
+
+
+def _drop_fake_numbers(md: str, lines: list[str]) -> str:
+    """원문에 없는 목록 번호를 불릿으로 되돌린다("2. □ 과학기술…", "10. 용을 중점적으로").
+
+    docling이 "1. 제목" 뒤의 항목들을 번호 목록으로 묶으면 직렬화기가 순번을 지어낸다.
+    번호+본문 첫머리가 PDF에 그대로 있으면 진짜 번호다.
+    """
+    flat = "".join("".join(lines).split())
+
+    def fix(m):
+        key = "".join(m[3].replace("\\", "").split())[:6]
+        real = any(f"{m[2]}{sep}{key}" in flat for sep in (".", ")", ""))
+        return m[0] if real else f"{m[1]}- {m[3]}"
+    return _OL_RE.sub(fix, md)
+
+
+def _cells(row: str) -> list[str]:
+    return [c.strip() for c in row.strip().strip("|").split("|")]
+
+
+_TABLE_SEP = re.compile(r"^\|[-| :]+\|$")
+
+
+def _merge_split_tables(lines: list[str]) -> list[str]:
+    """쪽을 넘어 갈린 표를 잇는다. 빈 줄만 사이에 두고 **같은 머리행**으로 다시 시작하는
+    표만 — 머리행이 다르면 열 수가 같아도 별개의 표일 수 있다(실측: 붙어 있는 다른 표)."""
+    out, head, end = [], None, None         # head: 현재 표의 머리행, end: 그 표가 끝난 out 위치
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("|"):
+            starts = not (out and out[-1].startswith("|"))
+            if (starts and head is not None and _cells(ln) == head
+                    and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1])):
+                del out[end:]               # 사이 빈 줄 + 반복된 머리행·구분행을 버린다
+                i += 2
+                continue
+            if starts:
+                head = _cells(ln)
+            out.append(ln)
+            end = len(out)
+        else:
+            if ln.strip():
+                head = None                 # 표 사이에 본문이 있으면 이어진 표가 아니다
+            out.append(ln)
+        i += 1
+    return out
+
+
+# 목차의 점선 리더("제4장 …·····················| 70"). 뜻 없는 글자가 LLM 입력 토큰만
+# 먹는다(실측: 한 문서에 6,461자). 4개 이상 이어진 점만 접으므로 말줄임표는 안 걸린다.
+_LEADER = re.compile(r"[·.…‥․]{4,}")
+
+
+def fix_from_pdf(md: str, lines: list[str]) -> str:
+    return _drop_fake_numbers(_rejoin_wraps(md, lines), lines)
+
+
 def postprocess(md: str) -> str:
     """docling 마크다운 정리. 순서가 규칙의 일부다 — _collapse_spaces는 두 칸을
     어절 경계로 읽는 _despace 뒤, _relevel_headings는 제목이 다 합쳐진 뒤에 온다."""
@@ -346,7 +443,7 @@ def postprocess(md: str) -> str:
     # 자리이므로 눈에 보이는 불릿으로만 바꾼다.
     for sym in _LEFTOVER_SYMBOLS:
         md = md.replace(sym, "•")
-    lines = md.split("\n")
+    lines = _merge_split_tables(_LEADER.sub("…", md).split("\n"))
     return "\n".join(_relevel_headings(_collapse_spaces(lines)))
 
 
@@ -445,10 +542,13 @@ def convert(pdf_path, out_dir, *, include_images: bool, include_tables_csv: bool
         image_mode = "referenced" if include_images else "placeholder"
     # artifacts_dir="images"로 직접 지정 → doc.md에 상대경로(images/...)가 그대로 기록됨
     # (폴더 rename + 텍스트 치환은 절대경로가 남는 버그가 있어 제거).
-    doc.save_as_markdown(str(md_path), artifacts_dir=Path("images"), image_mode=image_mode)
+    # compact_tables: 셀 정렬용 공백·대시 패딩을 뺀다. 용도가 LLM 입력이라 패딩은 토큰
+    # 낭비일 뿐이다(실측: 표 많은 문서에서 md 글자의 39~51%).
+    doc.save_as_markdown(str(md_path), artifacts_dir=Path("images"), image_mode=image_mode,
+                         compact_tables=True)
     # docling이 본문을 HTML 이스케이프한 채 마크다운에 내보낸다("R&amp;D"). 되돌린다.
     md = html.unescape(md_path.read_text(encoding="utf-8"))
-    md_path.write_text(postprocess(md), encoding="utf-8")
+    md_path.write_text(postprocess(fix_from_pdf(md, pdf_lines(pdf_path))), encoding="utf-8")
 
     n_tables = len(getattr(doc, "tables", None) or [])
     tables_dir = out_dir / "tables"
