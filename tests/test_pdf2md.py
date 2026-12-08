@@ -1198,7 +1198,7 @@ def test_kd_adapt_demotes_body_headings_and_keeps_real_ones():
         "ㅇ 기호로 시작하는 문단",
         "| 1 |  | 추진배경 |", "| --- | --- | --- |", "",  # 장 제목 상자 → 제목
         "| 구분 | 값<br>둘 <!-- <table parent_id=\"t1\" child_id=\"t2\" /> --> |", "| --- | --- |",
-        "| 가 | 1\\~2 |",
+        "| 가 | <u>1\\~2</u> |",
         "![image](image_001.png)",
     ])
     assert convert._kd_adapt(md, include_images=False).split("\n") == [

@@ -466,7 +466,7 @@ _KORDOC_ARGS = ("--table-format", "gfm", "--no-ocr", "--silent")
 _KD_MARK_LINE = re.compile(r"^<!-- <table [^>]*/> -->$")       # 셀 안 표를 뒤로 빼낸 표지
 _KD_MARK = re.compile(r" *<!-- <table [^>]*/> -->")
 _KD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
-_KD_ESCAPE = re.compile(r"\\([~()])")                           # 뜻 없는 이스케이프
+_KD_ESCAPE = re.compile(r"\\([~()])|</?(?:u|sup|sub)>")          # 뜻 없는 이스케이프, 밑줄·첨자 태그
 _KD_NOT_HEAD = re.compile(r"^(?:\\?\*|※|→|<)")                  # 각주·이어지는 말·표 캡션
 # ponytail: 길이로 가른다 — 번호 붙은 제목은 80자, 번호 없는 제목은 40자까지. 실측
 # kordoc 제목 길이 중앙값이 96자(본문 문장)였다. 긴 진짜 제목을 놓치면 문턱을 올린다.
