@@ -1,7 +1,9 @@
+import csv
 import hashlib
 import html
 import os
 import re
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -76,8 +78,13 @@ def probe(path) -> tuple[int, int, float]:
 CONVERTER_REV = 9
 
 
+def _engine_key() -> str:
+    # docling일 땐 빈 문자열 — 기존 캐시 키가 그대로 유지된다.
+    return "" if ENGINE == "docling" else f"engine={ENGINE};"
+
+
 def opts_hash(include_images: bool, include_tables_csv: bool) -> str:
-    key = f"rev={CONVERTER_REV};img={int(include_images)};csv={int(include_tables_csv)}"
+    key = f"rev={CONVERTER_REV};{_engine_key()}img={int(include_images)};csv={int(include_tables_csv)}"
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
@@ -447,6 +454,117 @@ def postprocess(md: str) -> str:
     return "\n".join(_relevel_headings(_collapse_spaces(lines)))
 
 
+# ---- kordoc 엔진 (시험) -------------------------------------------------------------
+# PDF2MD_ENGINE=kordoc이면 docling 대신 kordoc CLI(Node)로 변환한다. 실측(공문서 8편):
+# 시간 1/70, peak 1/4, HWPX 원본 대조 표 칸 일치 96.7%(docling 84.2%). 대신 kordoc은
+# 글자 크기로 제목을 정해 개조식 본문·각주까지 제목으로 올리고, 행마다 표를 끊어 낸다.
+# 아래 규칙이 그 둘을 되돌린 뒤 기존 postprocess로 넘긴다.
+ENGINE = os.environ.get("PDF2MD_ENGINE", "docling")
+# gfm: 병합 셀 값을 칸마다 반복한 파이프 표(HTML 없음). no-ocr: 모델 내려받기 차단
+# (스캔본은 업로드 검증에서 이미 거른다).
+_KORDOC_ARGS = ("--table-format", "gfm", "--no-ocr", "--silent")
+_KD_MARK_LINE = re.compile(r"^<!-- <table [^>]*/> -->$")       # 셀 안 표를 뒤로 빼낸 표지
+_KD_MARK = re.compile(r" *<!-- <table [^>]*/> -->")
+_KD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_KD_ESCAPE = re.compile(r"\\([~()])")                           # 뜻 없는 이스케이프
+_KD_NOT_HEAD = re.compile(r"^(?:\\?\*|※|→|<)")                  # 각주·이어지는 말·표 캡션
+# ponytail: 길이로 가른다 — 번호 붙은 제목은 80자, 번호 없는 제목은 40자까지. 실측
+# kordoc 제목 길이 중앙값이 96자(본문 문장)였다. 긴 진짜 제목을 놓치면 문턱을 올린다.
+_KD_HEAD_MAX = (40, 80)
+
+
+def _kd_demote(line: str) -> str:
+    """제목이 아닌 것(문장 길이 본문, 개조식 항목, 각주, 캡션)을 목록·문단으로 내린다."""
+    m = _HEAD_RE.match(line)
+    if not m:
+        return line
+    text = m.group(2)
+    if sym := _HEAD_SYMBOL.match(text):
+        # 짧은 "□ 목 적"만 제목(docling 경로와 같은 관례). 나머지 기호 줄은 목록 —
+        # 기호를 남겨 두면 _fix_bullets가 깊이로 바꾼다.
+        if _BULLET_DEPTH[sym.group(1)] == 0 and len(text) <= _KD_HEAD_MAX[0]:
+            return f"{m.group(1)} {sym.group(2)}"
+        return f"- {text}"
+    if not _KD_NOT_HEAD.match(text) and len(text) <= _KD_HEAD_MAX[_head_level(text)[0] is not None]:
+        return line
+    if text.startswith("<"):
+        return text                                             # <표 제목> — 문단
+    return "  " * (len(m.group(1)) > 2) + f"- {text}"
+
+
+def _kd_adapt(md: str, include_images: bool) -> str:
+    if not include_images:
+        md = _KD_IMAGE.sub("<!-- image -->", md)
+    lines = _KD_ESCAPE.sub(r"\1", md).split("\n") + ["", ""]
+    out, i = [], 0
+    while i < len(lines) - 2:
+        ln = lines[i]
+        if ln.startswith("|"):
+            ln = _KD_MARK.sub("", ln).replace("<br>", " ")
+            # 한 줄짜리 표 "| Ⅰ |  | 추진개요 |" = 번호 칸과 제목 칸으로 그린 장 제목 상자
+            cells = [c for c in _cells(ln) if c]
+            # ponytail: [번호, 내용] 두 칸뿐인 진짜 표가 행마다 끊겨 나오면 행이 제목이 된다
+            # (실측 8편에서 0건, 이 모양은 전부 제목 상자였다). 생기면 칸 너비를 본다.
+            if (_TABLE_SEP.match(lines[i + 1]) and not lines[i + 2].startswith("|")
+                    and len(cells) == 2 and _NUM_ONLY.match(cells[0])):
+                text = " ".join(cells)
+                out.append("#" * (_head_level(text)[0] or 2) + " " + text)
+                i += 2
+                continue
+        elif ln[:1] != "-" and _HEAD_SYMBOL.match(ln):
+            ln = "- " + ln                  # 기호로 시작하는 문단 = 개조식 항목
+        out.append(_kd_demote(ln))
+        i += 1
+    return "\n".join(out)
+
+
+def _kd_merge_tables(md: str) -> str:
+    """빈 줄만 사이에 둔 **열 수가 같은** 표를 잇는다 — kordoc이 한 표를 행마다 끊어 낸다
+    (실측: 평가부문/가점/감점 3행이 표 3개). 셀 안 표 표지 줄은 경계로 남겨 부모·자식 표가
+    섞이지 않게 하고, 다 이은 뒤 지운다.
+    ponytail: 우연히 붙어 있는 열 수 같은 별개 표도 이어진다. 문제가 보이면 열 너비 비교."""
+    out = []
+    lines = md.split("\n")
+    for i, ln in enumerate(lines):
+        if ln is None:
+            continue
+        if ln.startswith("|") and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1]):
+            j = len(out)
+            while j and not out[j - 1].strip():
+                j -= 1
+            if j and out[j - 1].startswith("|") and len(_cells(out[j - 1])) == len(_cells(ln)):
+                del out[j:]
+                out.append(ln)
+                lines[i + 1] = None                             # 구분행은 버린다
+                continue
+        out.append(ln)
+    return "\n".join(ln for ln in out if not _KD_MARK_LINE.match(ln))
+
+
+def _convert_kordoc(pdf_path, out_dir: Path, md_path: Path, include_images: bool,
+                    include_tables_csv: bool) -> tuple[int, int]:
+    subprocess.run(["kordoc", str(pdf_path), "-o", str(md_path), *_KORDOC_ARGS,
+                    *([] if include_images else ["--no-images"])],
+                   check=True, capture_output=True, timeout=1800)
+    raw = md_path.read_text(encoding="utf-8")
+    md = _kd_merge_tables(postprocess(fix_from_pdf(_kd_adapt(raw, include_images),
+                                                   pdf_lines(pdf_path))))
+    md_path.write_text(md, encoding="utf-8")
+    tables, lines = [], md.split("\n")
+    for i, ln in enumerate(lines):
+        if _TABLE_SEP.match(ln) and i:
+            tables.append([_cells(lines[i - 1])])
+        elif ln.startswith("|") and tables and i and lines[i - 1].startswith("|"):
+            tables[-1].append(_cells(ln))
+    if include_tables_csv and tables:
+        (out_dir / "tables").mkdir(exist_ok=True)
+        for n, rows in enumerate(tables, 1):
+            with open(out_dir / "tables" / f"table-{n:02d}.csv", "w", newline="",
+                      encoding="utf-8-sig") as f:
+                csv.writer(f).writerows(rows)
+    return len(tables), len(_KD_IMAGE.findall(raw))
+
+
 def _usable_cpus() -> int:
     """실제로 쓸 수 있는 코어 수. sched_getaffinity는 리눅스 전용이라 폴백을 둔다."""
     if hasattr(os, "sched_getaffinity"):
@@ -525,10 +643,26 @@ def _build_converter(*, picture_images: bool = True):
     )
 
 
+def _zip_result(out_dir: Path, md_path: Path) -> None:
+    with zipfile.ZipFile(out_dir / "result.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(md_path, "doc.md")
+        for sub in ("images", "tables"):
+            d = out_dir / sub
+            if d.exists():
+                for f in sorted(d.rglob("*")):
+                    if f.is_file():
+                        z.write(f, str(f.relative_to(out_dir)))
+
+
 def convert(pdf_path, out_dir, *, include_images: bool, include_tables_csv: bool):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     md_path = out_dir / "doc.md"
+
+    if ENGINE == "kordoc":
+        counts = _convert_kordoc(pdf_path, out_dir, md_path, include_images, include_tables_csv)
+        _zip_result(out_dir, md_path)
+        return counts
 
     result = _build_converter(picture_images=include_images).convert(str(pdf_path))
     doc = result.document
@@ -563,15 +697,5 @@ def convert(pdf_path, out_dir, *, include_images: bool, include_tables_csv: bool
     # n_images: 문서의 실제 그림 개수(옵션과 무관하게 정확) — n_tables와 대칭.
     n_images = len(getattr(doc, "pictures", None) or [])
 
-    # ZIP 패키징
-    zip_path = out_dir / "result.zip"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(md_path, "doc.md")
-        for sub in ("images", "tables"):
-            d = out_dir / sub
-            if d.exists():
-                for f in sorted(d.rglob("*")):
-                    if f.is_file():
-                        z.write(f, str(f.relative_to(out_dir)))
-
+    _zip_result(out_dir, md_path)
     return n_tables, n_images

@@ -1182,3 +1182,51 @@ def test_merge_split_tables_same_header_only():
 def test_postprocess_collapses_toc_leaders():
     assert convert.postprocess("| 제4장 사례 분석·············| 70 |") == "| 제4장 사례 분석…| 70 |"
     assert convert.postprocess("그런데…… 정말로") == "그런데…… 정말로"
+
+
+# ---- kordoc 엔진(시험) ----
+
+def test_kd_adapt_demotes_body_headings_and_keeps_real_ones():
+    long = "가" * 50
+    md = "\n".join([
+        "# 3.1. 수혜자 대상 정부지원 전달 체계",          # 번호 제목 — 유지
+        f"## {long}",                                      # 문장 길이 본문 → 목록
+        "### \\* 대표사례로 평가대상 기간 포함",           # 각주 → 들여쓴 목록
+        "### <평가대상 사업별 분석 결과>",                 # 표 캡션 → 문단
+        "### □ 목 적",                                     # 짧은 □ → 기호 뗀 제목
+        "### ㅇ 사업유형별 기준 마련",                     # 개조식 항목 → 목록(기호 유지)
+        "ㅇ 기호로 시작하는 문단",
+        "| 1 |  | 추진배경 |", "| --- | --- | --- |", "",  # 장 제목 상자 → 제목
+        "| 구분 | 값<br>둘 <!-- <table parent_id=\"t1\" child_id=\"t2\" /> --> |", "| --- | --- |",
+        "| 가 | 1\\~2 |",
+        "![image](image_001.png)",
+    ])
+    assert convert._kd_adapt(md, include_images=False).split("\n") == [
+        "# 3.1. 수혜자 대상 정부지원 전달 체계",
+        f"- {long}",
+        "  - \\* 대표사례로 평가대상 기간 포함",
+        "<평가대상 사업별 분석 결과>",
+        "### 목 적",
+        "- ㅇ 사업유형별 기준 마련",
+        "- ㅇ 기호로 시작하는 문단",
+        "## 1 추진배경", "",
+        "| 구분 | 값 둘 |", "| --- | --- |",
+        "| 가 | 1~2 |",
+        "<!-- image -->",
+    ]
+
+
+def test_kd_merge_tables_same_width_only_and_marker_is_a_wall():
+    rows = ["| 가점 | 2점 |", "| --- | --- |", "", "| 감점 | 1점 |", "| --- | --- |"]
+    assert convert._kd_merge_tables("\n".join(rows)).split("\n") == [
+        "| 가점 | 2점 |", "| --- | --- |", "| 감점 | 1점 |"]
+    wide = rows[:3] + ["| 가 | 나 | 다 |", "| --- | --- | --- |"]
+    assert convert._kd_merge_tables("\n".join(wide)) == "\n".join(wide)
+    child = rows[:3] + ['<!-- <table id="t2" parent_id="t1" /> -->'] + rows[3:]
+    assert convert._kd_merge_tables("\n".join(child)).split("\n") == rows   # 표지만 지운다
+
+
+def test_opts_hash_separates_engines(monkeypatch):
+    base = convert.opts_hash(False, False)
+    monkeypatch.setattr(convert, "ENGINE", "kordoc")
+    assert convert.opts_hash(False, False) != base

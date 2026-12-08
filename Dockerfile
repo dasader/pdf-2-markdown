@@ -1,3 +1,7 @@
+# kordoc 엔진(시험, PDF2MD_ENGINE=kordoc일 때만 쓴다). 버전 고정 — 출력이 버전을 탄다.
+FROM node:22-slim AS kordoc
+RUN npm i -g kordoc@4.25.57
+
 FROM python:3.12-slim
 
 # docling 런타임(opencv)에 필요한 최소 라이브러리
@@ -10,6 +14,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Docling 레이아웃/TableFormer 모델을 빌드 타임에 받아 상주(런타임 다운로드 회피)
 RUN python -c "from docling.utils.model_downloader import download_models; download_models()" || true
+
+COPY --from=kordoc /usr/local/bin/node /usr/local/bin/node
+COPY --from=kordoc /usr/local/lib/node_modules/kordoc /usr/local/lib/node_modules/kordoc
+RUN ln -s ../lib/node_modules/kordoc/dist/cli.js /usr/local/bin/kordoc
 
 COPY app/ app/
 COPY static/ static/

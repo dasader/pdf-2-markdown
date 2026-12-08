@@ -198,3 +198,13 @@ docs/superpowers/  # 설계 문서·구현 계획
 ## 라이선스
 
 [MIT](LICENSE)
+
+## 변환 엔진 전환 (시험)
+
+`PDF2MD_ENGINE=kordoc`(`.env`)이면 docling 대신 [kordoc](https://github.com/chrisryugj/kordoc) CLI로 변환한다.
+기본값은 `docling`이고, 엔진이 캐시 키에 섞이므로 두 엔진의 결과가 섞이지 않는다.
+
+실측(공문서 8편, 2026-12-08): 문서당 0.5~5초(docling 37~539초). HWPX 원본 표를 정답지로 한
+칸 일치율은 96%·83%(docling 84%·48%). kordoc은 글자 크기로 제목을 정해 개조식 본문까지 제목으로
+올리고 한 표를 행마다 끊어 내므로, `convert._kd_adapt`·`_kd_merge_tables`가 이를 되돌린 뒤 기존
+후처리로 넘긴다. 머리글·바닥글은 kordoc이 제거한다.
