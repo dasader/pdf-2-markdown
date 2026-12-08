@@ -468,9 +468,9 @@ def test_convert_passes_include_images_to_pipeline(tmp_path, monkeypatch):
     seen = []
     _fake_docling(monkeypatch, seen=seen)
     convert.convert(FIX, tmp_path / "out",
-                    include_images=False, include_tables_csv=False)
+                    include_images=False, include_tables_csv=False, engine="docling")
     convert.convert(FIX, tmp_path / "out2",
-                    include_images=True, include_tables_csv=False)
+                    include_images=True, include_tables_csv=False, engine="docling")
     assert seen == [False, True]
 
 
@@ -503,7 +503,7 @@ def test_convert_packages_zip(tmp_path, monkeypatch):
     # docling을 가짜로 대체: doc.md만 쓰고 tables/pictures 없음.
     _fake_docling(monkeypatch)
     out = tmp_path / "X-O"
-    result = convert.convert(FIX, out, include_images=True, include_tables_csv=True)
+    result = convert.convert(FIX, out, include_images=True, include_tables_csv=True, engine="docling")
     assert (out / "doc.md").exists()
     assert (out / "result.zip").exists()
     names = zipfile.ZipFile(out / "result.zip").namelist()
@@ -516,7 +516,7 @@ def test_convert_counts_n_images_regardless_of_include_images(tmp_path, monkeypa
     _fake_docling(monkeypatch, pictures=[object(), object()])
     out = tmp_path / "Z-O"
     n_tables, n_images = convert.convert(
-        FIX, out, include_images=False, include_tables_csv=False)
+        FIX, out, include_images=False, include_tables_csv=False, engine="docling")
     assert n_images == 2
     assert n_tables == 0
     # include_images=False -> no images/ dir written
@@ -533,7 +533,7 @@ def test_convert_writes_table_csv_and_counts_n_tables(tmp_path, monkeypatch):
     _fake_docling(monkeypatch, tables=[FakeTable()])
     out = tmp_path / "Y-O"
     n_tables, n_images = convert.convert(
-        FIX, out, include_images=False, include_tables_csv=True)
+        FIX, out, include_images=False, include_tables_csv=True, engine="docling")
     assert n_tables == 1
     assert n_images == 0
     csv = out / "tables" / "table-01.csv"
@@ -562,7 +562,7 @@ def test_convert_image_refs_are_relative_real_docling_core(tmp_path, monkeypatch
     _fake_docling(monkeypatch, document=real_doc)
     out = tmp_path / "W-O"
     n_tables, n_images = convert.convert(
-        FIX, out, include_images=True, include_tables_csv=False)
+        FIX, out, include_images=True, include_tables_csv=False, engine="docling")
 
     md = (out / "doc.md").read_text(encoding="utf-8")
     assert "images/" in md
@@ -746,6 +746,12 @@ def test_upload_defaults_to_no_images_no_csv(client):
     # 옵션 미지정 = 본문만. UI 체크박스도 기본 해제라 여기가 UI 기본값과 같아야 한다.
     r = _upload(client)
     assert r.json()[0]["opts_hash"] == convert.opts_hash(False, False)
+
+
+def test_upload_engine_defaults_to_kordoc_and_is_selectable(client):
+    assert _upload(client).json()[0]["engine"] == "kordoc"
+    assert _upload(client, engine="docling").json()[0]["engine"] == "docling"
+    assert _upload(client, engine="bogus").json()[0]["engine"] == "kordoc"   # 모르는 값 → 기본
 
 
 def test_upload_rejects_non_pdf(client):
@@ -1182,3 +1188,67 @@ def test_merge_split_tables_same_header_only():
 def test_postprocess_collapses_toc_leaders():
     assert convert.postprocess("| 제4장 사례 분석·············| 70 |") == "| 제4장 사례 분석…| 70 |"
     assert convert.postprocess("그런데…… 정말로") == "그런데…… 정말로"
+
+
+# ---- kordoc 엔진(시험) ----
+
+def _kd_blocks(*heads):
+    """(제목 글, 크기, 서체) → kordoc JSON 블록. 본문 서체(15pt, body)로 긴 문단 하나를 깐다."""
+    return [{"type": "paragraph", "text": "가" * 300, "style": {"fontSize": 15, "fontName": "body"}}] + [
+        {"type": "heading", "text": t, "style": {"fontSize": size, "fontName": face}}
+        for t, size, face in heads]
+
+
+def test_kd_adapt_judges_headings_by_style_not_by_kordoc():
+    long = "나" * 70
+    blocks = _kd_blocks(
+        ("제1장 서론", 20, "bold"), ("제1절 배경", 17, "bold"), ("1. 필요성", 16, "bold"),
+        ("□ 목 적", 15, "body"),                  # 본문 서체 + 기호 → 항목
+        (long, 15, "body"),                        # 본문 서체 문장 → 항목
+        ("* 대표사례 각주", 12, "note"),           # 본문보다 작다 → 항목
+        ("제2절 범위", 17, "bold"),                # 상위 형식이 다시 나오면 수준이 돌아온다
+        ("요약", 16, "bold"))                      # 번호 없는 제목 → 직전 번호 제목의 아래
+    md = "\n".join(["# 제1장 서론", "## 제1절 배경", "### 1. 필요성", "### □ 목 적", f"### {long}",
+                    "### \\* 대표사례 각주", "## 제2절 범위", "## 요약",
+                    "ㅇ 기호로 시작하는 문단", "![image](image_001.png)"])
+    assert convert._kd_adapt(md, blocks, include_images=False).split("\n") == [
+        "# 제1장 서론", "## 제1절 배경", "### 1. 필요성", "- □ 목 적", f"  - {long}",
+        "  - \\* 대표사례 각주", "## 제2절 범위", "### 요약",
+        "- ㅇ 기호로 시작하는 문단", "<!-- image -->"]
+
+
+def test_kd_adapt_expands_html_tables_and_title_boxes():
+    md = "\n".join([
+        "| Ⅰ |  | 추진개요 |", "| --- | --- | --- |", "",          # 장 제목 상자 → 제목
+        "<table>",
+        '<tr><th rowspan="2">구분</th><th colspan="2">착수<br>단계</th></tr>',
+        "<tr><td>계획</td><td>점검</td></tr>",
+        '<tr><td>사업</td><td>수립</td><td rowspan="2">1\\~2회</td></tr>',
+        "<tr><td>기관</td><td><u>수립</u><table><tr><td>안</td><td>밖</td></tr></table></td></tr>",
+        "</table>"])
+    assert convert._kd_adapt(md, [], include_images=False).split("\n") == [
+        "# Ⅰ 추진개요", "",
+        "| 구분 | 착수 단계 | 착수 단계 |", "| --- | --- | --- |",
+        "| 구분 | 계획 | 점검 |",
+        "| 사업 | 수립 | 1~2회 |",
+        "| 기관 | 수립 | 1~2회 |", "",              # 줄 끝 세로 병합까지 채운다
+        convert._KD_WALL, "",
+        "| 안 | 밖 |", "| --- | --- |", ""]
+
+
+def test_kd_merge_tables_same_width_only_and_wall_holds():
+    rows = ["| 가점 | 2점 |", "| --- | --- |", "", "| 감점 | 1점 |", "| --- | --- |"]
+    assert convert._kd_merge_tables("\n".join(rows)).split("\n") == [
+        "| 가점 | 2점 |", "| --- | --- |", "| 감점 | 1점 |"]
+    wide = rows[:3] + ["| 가 | 나 | 다 |", "| --- | --- | --- |"]
+    assert convert._kd_merge_tables("\n".join(wide)) == "\n".join(wide)
+    child = rows[:3] + [convert._KD_WALL] + rows[3:]
+    assert convert._kd_merge_tables("\n".join(child)).split("\n") == rows   # 경계만 지운다
+
+
+def test_opts_hash_separates_engines_and_decodes_back():
+    assert convert.opts_hash(False, False, "kordoc") != convert.opts_hash(False, False, "docling")
+    assert convert.opts_hash(False, False) == convert.opts_hash(False, False, convert.DEFAULT_ENGINE)
+    for combo in [(True, False, "kordoc"), (False, True, "docling")]:
+        assert convert.decode_opts(convert.opts_hash(*combo)) == combo
+    assert convert.decode_opts("nope") is None

@@ -175,6 +175,23 @@ h1 { margin:0; font-size:27px; font-weight:600; letter-spacing:-.02em; text-wrap
   cursor:pointer; padding:4px; border-radius:6px; transition:background .12s,color .12s; }
 .x:hover { background:var(--surface-2); color:var(--ink); }
 
+.head-btns { display:flex; gap:8px; flex-shrink:0; }
+.sheet.narrow { max-width:460px; }
+.choice { border:none; padding:0; margin:0; display:grid; gap:10px; }
+.choice legend { font-size:13px; font-weight:600; color:var(--ink); padding:0; margin-bottom:10px; }
+.choice label { display:flex; gap:11px; align-items:flex-start; padding:12px 14px; cursor:pointer;
+  border:1px solid var(--line-2); border-radius:var(--radius); transition:border-color .15s, background .15s; }
+.choice label:hover { background:var(--surface); }
+.choice label:has(input:checked) { border-color:var(--ink); }
+.choice input { position:absolute; opacity:0; width:0; height:0; }
+.dot-box { flex:none; width:16px; height:16px; margin-top:3px; border-radius:50%; border:1.5px solid var(--line-2);
+  transition:border-color .15s, border-width .15s; }
+.choice input:checked + .dot-box { border-color:var(--ink); border-width:5px; }
+.choice input:focus-visible + .dot-box { outline:2px solid var(--run); outline-offset:2px; }
+.choice b { display:block; font-size:14px; font-weight:600; color:var(--ink); }
+.choice small { display:block; margin-top:2px; font-size:13px; line-height:1.5; color:var(--ink-muted); }
+.hint { margin:16px 0 0; font-size:12px; line-height:1.5; color:var(--ink-faint); }
+
 .md { font-size:14.5px; color:var(--ink); }
 .md :is(h1,h2,h3) { font-weight:600; letter-spacing:-.01em; margin:1.4em 0 .5em; }
 .md h1 { font-size:21px; } .md h2 { font-size:17px; } .md h3 { font-size:15px; }
