@@ -199,10 +199,12 @@ docs/superpowers/  # 설계 문서·구현 계획
 
 [MIT](LICENSE)
 
-## 변환 엔진 전환 (시험)
+## 변환 엔진 선택 (병행 평가 중)
 
-`PDF2MD_ENGINE=kordoc`(`.env`)이면 docling 대신 [kordoc](https://github.com/chrisryugj/kordoc) CLI로 변환한다.
-기본값은 `docling`이고, 엔진이 캐시 키에 섞이므로 두 엔진의 결과가 섞이지 않는다.
+엔진은 업로드할 때 고른다. 웹 화면 오른쪽 위 **설정** 팝업에서 `kordoc`(기본) 또는 `docling`을
+고르면 그 브라우저에 저장되고 다음 업로드부터 적용된다. API는 `/api/jobs`·`/api/convert`의
+`engine` 필드로 받는다(생략하면 kordoc). 엔진이 캐시 키에 섞이므로 같은 PDF를 두 엔진으로 각각
+올려 비교할 수 있고, 완료된 잡의 칩에 어느 엔진 결과인지 표시된다.
 
 실측(공문서 9편, 2026-12-08): 문서당 0.5~5초(docling 37~539초). HWPX 원본 표를 정답지로 한
 칸 일치율은 96%·93%·83%(docling 84%·90%·48%).

@@ -468,9 +468,9 @@ def test_convert_passes_include_images_to_pipeline(tmp_path, monkeypatch):
     seen = []
     _fake_docling(monkeypatch, seen=seen)
     convert.convert(FIX, tmp_path / "out",
-                    include_images=False, include_tables_csv=False)
+                    include_images=False, include_tables_csv=False, engine="docling")
     convert.convert(FIX, tmp_path / "out2",
-                    include_images=True, include_tables_csv=False)
+                    include_images=True, include_tables_csv=False, engine="docling")
     assert seen == [False, True]
 
 
@@ -503,7 +503,7 @@ def test_convert_packages_zip(tmp_path, monkeypatch):
     # docling을 가짜로 대체: doc.md만 쓰고 tables/pictures 없음.
     _fake_docling(monkeypatch)
     out = tmp_path / "X-O"
-    result = convert.convert(FIX, out, include_images=True, include_tables_csv=True)
+    result = convert.convert(FIX, out, include_images=True, include_tables_csv=True, engine="docling")
     assert (out / "doc.md").exists()
     assert (out / "result.zip").exists()
     names = zipfile.ZipFile(out / "result.zip").namelist()
@@ -516,7 +516,7 @@ def test_convert_counts_n_images_regardless_of_include_images(tmp_path, monkeypa
     _fake_docling(monkeypatch, pictures=[object(), object()])
     out = tmp_path / "Z-O"
     n_tables, n_images = convert.convert(
-        FIX, out, include_images=False, include_tables_csv=False)
+        FIX, out, include_images=False, include_tables_csv=False, engine="docling")
     assert n_images == 2
     assert n_tables == 0
     # include_images=False -> no images/ dir written
@@ -533,7 +533,7 @@ def test_convert_writes_table_csv_and_counts_n_tables(tmp_path, monkeypatch):
     _fake_docling(monkeypatch, tables=[FakeTable()])
     out = tmp_path / "Y-O"
     n_tables, n_images = convert.convert(
-        FIX, out, include_images=False, include_tables_csv=True)
+        FIX, out, include_images=False, include_tables_csv=True, engine="docling")
     assert n_tables == 1
     assert n_images == 0
     csv = out / "tables" / "table-01.csv"
@@ -562,7 +562,7 @@ def test_convert_image_refs_are_relative_real_docling_core(tmp_path, monkeypatch
     _fake_docling(monkeypatch, document=real_doc)
     out = tmp_path / "W-O"
     n_tables, n_images = convert.convert(
-        FIX, out, include_images=True, include_tables_csv=False)
+        FIX, out, include_images=True, include_tables_csv=False, engine="docling")
 
     md = (out / "doc.md").read_text(encoding="utf-8")
     assert "images/" in md
@@ -746,6 +746,12 @@ def test_upload_defaults_to_no_images_no_csv(client):
     # 옵션 미지정 = 본문만. UI 체크박스도 기본 해제라 여기가 UI 기본값과 같아야 한다.
     r = _upload(client)
     assert r.json()[0]["opts_hash"] == convert.opts_hash(False, False)
+
+
+def test_upload_engine_defaults_to_kordoc_and_is_selectable(client):
+    assert _upload(client).json()[0]["engine"] == "kordoc"
+    assert _upload(client, engine="docling").json()[0]["engine"] == "docling"
+    assert _upload(client, engine="bogus").json()[0]["engine"] == "kordoc"   # 모르는 값 → 기본
 
 
 def test_upload_rejects_non_pdf(client):
@@ -1240,7 +1246,9 @@ def test_kd_merge_tables_same_width_only_and_wall_holds():
     assert convert._kd_merge_tables("\n".join(child)).split("\n") == rows   # 경계만 지운다
 
 
-def test_opts_hash_separates_engines(monkeypatch):
-    base = convert.opts_hash(False, False)
-    monkeypatch.setattr(convert, "ENGINE", "kordoc")
-    assert convert.opts_hash(False, False) != base
+def test_opts_hash_separates_engines_and_decodes_back():
+    assert convert.opts_hash(False, False, "kordoc") != convert.opts_hash(False, False, "docling")
+    assert convert.opts_hash(False, False) == convert.opts_hash(False, False, convert.DEFAULT_ENGINE)
+    for combo in [(True, False, "kordoc"), (False, True, "docling")]:
+        assert convert.decode_opts(convert.opts_hash(*combo)) == combo
+    assert convert.decode_opts("nope") is None

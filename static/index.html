@@ -13,7 +13,10 @@
         <h1>PDF를 마크다운으로</h1>
         <p class="sub">표와 문단 구조를 그대로 살려 옮깁니다.</p>
       </div>
-      <button class="admin" id="admin">전체 보기</button>
+      <div class="head-btns">
+        <button class="admin" id="settings-open" type="button">설정</button>
+        <button class="admin" id="admin">전체 보기</button>
+      </div>
     </div>
 
     <div class="drop" id="drop">
@@ -52,6 +55,29 @@
         <button class="x" id="close" aria-label="닫기" type="button">×</button>
       </div>
       <div class="md" id="md"></div>
+    </div>
+  </div>
+
+  <div class="modal" id="settings">
+    <div class="sheet narrow" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="sheet-head">
+        <span class="fn" id="settings-title">설정</span>
+        <button class="x" id="settings-close" aria-label="닫기" type="button">×</button>
+      </div>
+      <fieldset class="choice">
+        <legend>변환 엔진</legend>
+        <label>
+          <input type="radio" name="engine" value="kordoc">
+          <span class="dot-box"></span>
+          <span><b>kordoc</b><small>문서당 몇 초. 표의 칸과 글자를 거의 다 살립니다. 숨은 칸이나 장식 열이 있는 표는 갈라질 수 있습니다.</small></span>
+        </label>
+        <label>
+          <input type="radio" name="engine" value="docling">
+          <span class="dot-box"></span>
+          <span><b>docling</b><small>문서당 몇 분. 눈에 보이는 대로 표를 읽습니다. 도식처럼 그린 표는 글자가 빠질 수 있습니다.</small></span>
+        </label>
+      </fieldset>
+      <p class="hint">이 브라우저에 저장되고, 다음에 올리는 파일부터 적용됩니다. 같은 PDF를 두 엔진으로 각각 올려 비교할 수 있습니다.</p>
     </div>
   </div>
 

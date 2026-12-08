@@ -15,9 +15,16 @@ const modalEl = $("#modal");
 const modalFn = $("#modal-fn");
 const mdEl = $("#md");
 
+const settingsEl = $("#settings");
+const settingsBtn = $("#settings-open");
+const ENGINES = ["kordoc", "docling"];
+
 const state = new Map(); // id -> job
 let busy = false;
 let adminKey = localStorage.getItem("pdf2md-admin-key") || null;
+// 변환 엔진: 이 브라우저에 저장한다. 저장된 값이 없거나 모르는 값이면 기본(kordoc).
+let engine = localStorage.getItem("pdf2md-engine");
+if (!ENGINES.includes(engine)) engine = ENGINES[0];
 let sse = null;
 let pollTimer = null;
 
@@ -117,7 +124,7 @@ function patchCard(el, j) {
       '<button class="act ghost" type="button">마크다운 복사</button>' +
       '<button class="act ghost" type="button">MD 내려받기</button>' +
       '<button class="act ghost" type="button">ZIP 내려받기</button>';
-    meta.querySelector(".chip").textContent = `표 ${j.n_tables || 0} · 이미지 ${j.n_images || 0}`;
+    meta.querySelector(".chip").textContent = `표 ${j.n_tables || 0} · 이미지 ${j.n_images || 0}` + (j.engine ? ` · ${j.engine}` : "");
     const btns = meta.querySelectorAll("button");
     const stem = (j.filename ? j.filename.replace(/\.[^./]+$/, "") : "") || "result";
     btns[0].onclick = () => openPreview(j.id);
@@ -268,6 +275,7 @@ async function upload(files) {
   files.forEach((f) => fd.append("files", f));
   fd.append("include_images", optImg.checked ? "true" : "false");
   fd.append("include_tables_csv", optCsv.checked ? "true" : "false");
+  fd.append("engine", engine);
   await apiFetch("/api/jobs", { method: "POST", body: fd });
   await refresh();
 }
@@ -326,11 +334,33 @@ async function copyMd(id, btn) {
 
 function closeModal() {
   modalEl.classList.remove("open");
+  settingsEl.classList.remove("open");
 }
 $("#close").onclick = closeModal;
-modalEl.onclick = (e) => {
-  if (e.target === modalEl) closeModal();
+$("#settings-close").onclick = closeModal;
+[modalEl, settingsEl].forEach((m) => {
+  m.onclick = (e) => {
+    if (e.target === m) closeModal();
+  };
+});
+
+// ---- settings ----
+
+function showEngine() {
+  settingsBtn.textContent = `설정 · ${engine}`;
+}
+settingsBtn.onclick = () => {
+  settingsEl.querySelector(`input[value="${engine}"]`).checked = true;
+  settingsEl.classList.add("open");
 };
+settingsEl.querySelectorAll('input[name="engine"]').forEach((r) => {
+  r.onchange = () => {
+    engine = r.value;
+    localStorage.setItem("pdf2md-engine", engine);
+    showEngine();
+  };
+});
+showEngine();
 addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeModal();
 });

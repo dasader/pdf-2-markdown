@@ -62,6 +62,8 @@ def _serialize(actives, r) -> dict:
         d["progress"] = 0
     if d["status"] == "queued":
         d["ahead"] = bisect_left(actives, r["created_at"])
+    opts = convert.decode_opts(d.get("opts_hash") or "")
+    d["engine"] = opts[2] if opts else None     # 목록에서 어느 엔진 결과인지 구분한다
     d.pop("session_id", None)
     d.pop("result_dir", None)  # 서버 절대경로, UI/테스트 모두 미사용
     return d
@@ -116,11 +118,14 @@ def _fail(conn, jid, sid, filename, oh, error, *, sha="-", page_total=None):
 async def create_jobs(request: Request,
                       files: Optional[list[UploadFile]] = None,
                       include_images: str = Form("false"),
-                      include_tables_csv: str = Form("false")):
+                      include_tables_csv: str = Form("false"),
+                      engine: str = Form(convert.DEFAULT_ENGINE)):
     sid = _sid(request)
     inc_img = include_images == "true"
     inc_csv = include_tables_csv == "true"
-    oh = convert.opts_hash(inc_img, inc_csv)
+    if engine not in convert.ENGINES:
+        engine = convert.DEFAULT_ENGINE
+    oh = convert.opts_hash(inc_img, inc_csv, engine)
     conn = db.connect()
     out = []
     try:
@@ -188,6 +193,7 @@ async def convert_sync(request: Request,
                        file: UploadFile,
                        include_images: str = Form("false"),
                        include_tables_csv: str = Form("false"),
+                       engine: str = Form(convert.DEFAULT_ENGINE),
                        timeout: float = Form(300)):
     """PDF 1개 → 마크다운 본문(text/plain). 외부 에이전트용 한 방 엔드포인트.
 
@@ -198,7 +204,7 @@ async def convert_sync(request: Request,
     """
     resp = await create_jobs(request, files=[file],
                              include_images=include_images,
-                             include_tables_csv=include_tables_csv)
+                             include_tables_csv=include_tables_csv, engine=engine)
     job_id = json.loads(resp.body)[0]["id"]
     conn = db.connect()
     try:

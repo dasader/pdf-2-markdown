@@ -20,6 +20,7 @@
     python /bench/quality.py --rescore OUT_DIR PDF_DIR   # 저장된 doc.md로 지표만 다시
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -85,7 +86,8 @@ def child(pdf: str, out: str) -> None:
         return post(md)
     convert.postprocess = keep_raw
     t = time.time()
-    convert.convert(pdf, out, include_images=False, include_tables_csv=False)
+    convert.convert(pdf, out, include_images=False, include_tables_csv=False,
+                    engine=os.environ.get("PDF2MD_ENGINE", convert.DEFAULT_ENGINE))
     dt = time.time() - t
     hwm = next(int(ln.split()[1]) for ln in open("/proc/self/status") if ln.startswith("VmHWM"))
     print(json.dumps({"시간": round(dt, 1), "peakMB": hwm // 1024}))

@@ -81,14 +81,23 @@ def probe(path) -> tuple[int, int, float]:
 CONVERTER_REV = 9
 
 
-def _engine_key() -> str:
-    # docling일 땐 빈 문자열 — 기존 캐시 키가 그대로 유지된다.
-    return "" if ENGINE == "docling" else f"engine={ENGINE};"
+# 변환 엔진. 업로드할 때 고른다(웹 설정 팝업, API의 engine 필드). 두 엔진을 병행 평가 중.
+ENGINES = ("kordoc", "docling")
+DEFAULT_ENGINE = "kordoc"
 
 
-def opts_hash(include_images: bool, include_tables_csv: bool) -> str:
-    key = f"rev={CONVERTER_REV};{_engine_key()}img={int(include_images)};csv={int(include_tables_csv)}"
+def opts_hash(include_images: bool, include_tables_csv: bool, engine: str = DEFAULT_ENGINE) -> str:
+    # docling일 땐 엔진을 키에 넣지 않는다 — 엔진 선택이 생기기 전 캐시 키가 그대로 유지된다.
+    eng = "" if engine == "docling" else f"engine={engine};"
+    key = f"rev={CONVERTER_REV};{eng}img={int(include_images)};csv={int(include_tables_csv)}"
     return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def decode_opts(h: str) -> tuple[bool, bool, str] | None:
+    """opts_hash → (이미지, CSV, 엔진). 잡에는 해시만 저장하므로 조합을 되짚는다.
+    ponytail: 8조합 역산, 옵션이 더 늘면 jobs에 컬럼을 추가한다."""
+    return next(((i, c, e) for e in ENGINES for i in (True, False) for c in (True, False)
+                 if opts_hash(i, c, e) == h), None)
 
 
 # 공문서 불릿 기호 → 목록 깊이. docling은 이 기호를 본문 글자로 남기므로 "- ㅇ 내용"
@@ -458,14 +467,13 @@ def postprocess(md: str) -> str:
 
 
 # ---- kordoc 엔진 (시험) -------------------------------------------------------------
-# PDF2MD_ENGINE=kordoc이면 docling 대신 kordoc CLI(Node)로 변환한다. 실측(공문서 9편):
+# engine="kordoc"이면 docling 대신 kordoc CLI(Node)로 변환한다. 실측(공문서 9편):
 # 시간 1/30~1/100, HWPX 원본 대조 표 칸 일치가 docling보다 높다. 대신 그대로는 못 쓴다:
 #   제목 — kordoc은 "글자 크기 ÷ 문서 중앙값 ≥ 1.15"면 제목으로 올리는데, 중앙값을 텍스트
 #          조각 수로 세어 표가 많은 공문서에서는 표 글자(9~13pt)로 내려간다. 그래서 15pt
 #          본문이 통째로 제목이 된다(실측: 138개 중 106개가 본문).
 #   표   — 가로 병합(colspan)은 첫 칸만 채우고 비워 두며, 한 표를 행마다 끊어 내기도 한다.
 # JSON 출력의 블록별 서체·크기로 제목을 다시 판정하고, HTML 표를 직접 펼친다.
-ENGINE = os.environ.get("PDF2MD_ENGINE", "docling")
 # no-ocr: 모델 내려받기 차단(스캔본은 업로드 검증에서 이미 거른다).
 _KORDOC_ARGS = ("--format", "json", "--no-ocr", "--silent")
 _KD_WALL = "<!-- 셀 안 표 -->"                  # 부모·자식 표가 이어 붙지 않게 하는 임시 경계
@@ -762,12 +770,13 @@ def _zip_result(out_dir: Path, md_path: Path) -> None:
                         z.write(f, str(f.relative_to(out_dir)))
 
 
-def convert(pdf_path, out_dir, *, include_images: bool, include_tables_csv: bool):
+def convert(pdf_path, out_dir, *, include_images: bool, include_tables_csv: bool,
+            engine: str = DEFAULT_ENGINE):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     md_path = out_dir / "doc.md"
 
-    if ENGINE == "kordoc":
+    if engine == "kordoc":
         counts = _convert_kordoc(pdf_path, out_dir, md_path, include_images, include_tables_csv)
         _zip_result(out_dir, md_path)
         return counts
