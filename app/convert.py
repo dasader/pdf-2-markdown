@@ -1,10 +1,13 @@
 import csv
 import hashlib
 import html
+import json
 import os
 import re
 import subprocess
+import unicodedata
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pypdfium2  # docling이 이미 의존하는 PDF 백엔드
@@ -455,73 +458,174 @@ def postprocess(md: str) -> str:
 
 
 # ---- kordoc 엔진 (시험) -------------------------------------------------------------
-# PDF2MD_ENGINE=kordoc이면 docling 대신 kordoc CLI(Node)로 변환한다. 실측(공문서 8편):
-# 시간 1/70, peak 1/4, HWPX 원본 대조 표 칸 일치 96.7%(docling 84.2%). 대신 kordoc은
-# 글자 크기로 제목을 정해 개조식 본문·각주까지 제목으로 올리고, 행마다 표를 끊어 낸다.
-# 아래 규칙이 그 둘을 되돌린 뒤 기존 postprocess로 넘긴다.
+# PDF2MD_ENGINE=kordoc이면 docling 대신 kordoc CLI(Node)로 변환한다. 실측(공문서 9편):
+# 시간 1/30~1/100, HWPX 원본 대조 표 칸 일치가 docling보다 높다. 대신 그대로는 못 쓴다:
+#   제목 — kordoc은 "글자 크기 ÷ 문서 중앙값 ≥ 1.15"면 제목으로 올리는데, 중앙값을 텍스트
+#          조각 수로 세어 표가 많은 공문서에서는 표 글자(9~13pt)로 내려간다. 그래서 15pt
+#          본문이 통째로 제목이 된다(실측: 138개 중 106개가 본문).
+#   표   — 가로 병합(colspan)은 첫 칸만 채우고 비워 두며, 한 표를 행마다 끊어 내기도 한다.
+# JSON 출력의 블록별 서체·크기로 제목을 다시 판정하고, HTML 표를 직접 펼친다.
 ENGINE = os.environ.get("PDF2MD_ENGINE", "docling")
-# gfm: 병합 셀 값을 칸마다 반복한 파이프 표(HTML 없음). no-ocr: 모델 내려받기 차단
-# (스캔본은 업로드 검증에서 이미 거른다).
-_KORDOC_ARGS = ("--table-format", "gfm", "--no-ocr", "--silent")
-_KD_MARK_LINE = re.compile(r"^<!-- <table [^>]*/> -->$")       # 셀 안 표를 뒤로 빼낸 표지
-_KD_MARK = re.compile(r" *<!-- <table [^>]*/> -->")
+# no-ocr: 모델 내려받기 차단(스캔본은 업로드 검증에서 이미 거른다).
+_KORDOC_ARGS = ("--format", "json", "--no-ocr", "--silent")
+_KD_WALL = "<!-- 셀 안 표 -->"                  # 부모·자식 표가 이어 붙지 않게 하는 임시 경계
 _KD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _KD_ESCAPE = re.compile(r"\\([~()])|</?(?:u|sup|sub)>")          # 뜻 없는 이스케이프, 밑줄·첨자 태그
-_KD_NOT_HEAD = re.compile(r"^(?:\\?\*|※|→|<)")                  # 각주·이어지는 말·표 캡션
-# ponytail: 길이로 가른다 — 번호 붙은 제목은 80자, 번호 없는 제목은 40자까지. 실측
-# kordoc 제목 길이 중앙값이 96자(본문 문장)였다. 긴 진짜 제목을 놓치면 문턱을 올린다.
-_KD_HEAD_MAX = (40, 80)
+_KD_NOTE = re.compile(r"^(?:\\?\*|※|→|-)")                      # 각주·이어지는 말·하위 항목
+# 제목 서체로 볼 글 길이 중앙값 상한, 제목 한 줄의 상한.
+# ponytail: 실측 9편에서 제목 서체 중앙값은 3~25자, 본문 서체는 60~200자로 갈렸다.
+_KD_STYLE_MEDIAN_MAX, _KD_HEAD_MAX = 40, 100
+_KD_COLSPAN_REPEAT_MAX = 30
+# 번호 형식의 서열(작을수록 상위). 수준은 고정값이 아니라 문서에 실제로 나온 형식의
+# 포함 관계로 정한다 — "제1장 > 제1절 > 1. > (1) > ①"인 보고서와 "Ⅰ > 1 > 가."인 계획서가
+# 같은 표로 처리된다.
+_KD_NUMBERING = tuple(re.compile(p) for p in (
+    r"^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+[.\s]", r"^제 *\d+ *장", r"^제 *\d+ *절", r"^\d+\.?\s",
+    r"^\d+[-–.]\d+", r"^[가-하]\.\s", r"^\(\d+\)|^\d+\)", r"^[①-⑳]"))
 
 
-def _kd_demote(line: str) -> str:
-    """제목이 아닌 것(문장 길이 본문, 개조식 항목, 각주, 캡션)을 목록·문단으로 내린다."""
-    m = _HEAD_RE.match(line)
-    if not m:
-        return line
-    text = m.group(2)
-    if sym := _HEAD_SYMBOL.match(text):
-        # 짧은 "□ 목 적"만 제목(docling 경로와 같은 관례). 나머지 기호 줄은 목록 —
-        # 기호를 남겨 두면 _fix_bullets가 깊이로 바꾼다.
-        if _BULLET_DEPTH[sym.group(1)] == 0 and len(text) <= _KD_HEAD_MAX[0]:
-            return f"{m.group(1)} {sym.group(2)}"
-        return f"- {text}"
-    if not _KD_NOT_HEAD.match(text) and len(text) <= _KD_HEAD_MAX[_head_level(text)[0] is not None]:
-        return line
-    if text.startswith("<"):
-        return text                                             # <표 제목> — 문단
-    return "  " * (len(m.group(1)) > 2) + f"- {text}"
+def _kd_heading_styles(blocks: list[dict]) -> set | None:
+    """제목으로 쓰인 (크기, 서체) 묶음. 본문 크기 이상이면서 그 서체로 쓴 글이 대체로 짧은 것."""
+    lengths: dict[tuple, list[int]] = {}
+    for b in blocks:
+        st = b.get("style") or {}
+        if b.get("type") in ("paragraph", "list", "heading") and st.get("fontSize") and b.get("text"):
+            lengths.setdefault((round(st["fontSize"]), st.get("fontName")), []).append(len(b["text"]))
+    if not lengths:
+        return None
+    body = max(lengths, key=lambda k: sum(lengths[k]))[0]
+    return {k for k, v in lengths.items()
+            if k[0] >= body and sorted(v)[len(v) // 2] <= _KD_STYLE_MEDIAN_MAX}
 
 
-def _kd_adapt(md: str, include_images: bool) -> str:
+def _kd_item(text: str) -> bool:
+    """기호로 시작하는 줄은 제목이 아니라 개조식 항목이다(□ ㅇ ⚪ ‣ …)."""
+    return bool(_HEAD_SYMBOL.match(text)) or text[0] == "‣" or unicodedata.category(text[0]) == "So"
+
+
+class _KdTables(HTMLParser):
+    """<table> → 병합(rowspan·colspan)을 칸마다 값으로 펼친 행 목록. 셀 안 표는 따로 모은다."""
+
+    def __init__(self):
+        super().__init__()
+        self.done, self.stack = [], []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "table":
+            self.stack.append({"rows": [], "carry": {}, "cell": None})
+        elif not self.stack:
+            return
+        elif tag == "tr":
+            self.stack[-1]["rows"].append([])
+        elif tag in ("td", "th"):
+            self.stack[-1]["cell"] = [int(a.get("rowspan") or 1), int(a.get("colspan") or 1), []]
+        elif tag == "br" and self.stack[-1]["cell"]:
+            self.stack[-1]["cell"][2].append(" ")
+
+    def handle_data(self, data):
+        if self.stack and self.stack[-1]["cell"]:
+            self.stack[-1]["cell"][2].append(data)
+
+    def _carry(self, t):                        # 위 행에서 세로로 내려온 값을 채운다
+        row, ri = t["rows"][-1], len(t["rows"]) - 1
+        while (ri, len(row)) in t["carry"]:
+            row.append(t["carry"][(ri, len(row))])
+
+    def handle_endtag(self, tag):
+        if not self.stack:
+            return
+        t = self.stack[-1]
+        if tag in ("td", "th") and t["cell"] and t["rows"]:
+            (rs, cs, parts), t["cell"] = t["cell"], None
+            self._carry(t)
+            row, ri = t["rows"][-1], len(t["rows"]) - 1
+            text = " ".join("".join(parts).split()).replace("|", "\\|")
+            for k in range(cs):
+                # 가로 병합은 짧은 값(머리글 "착수단계")만 반복한다. 긴 문장이 8열에 걸치면
+                # 8번 복제돼 글자가 25% 늘었다(실측 238쪽 문서).
+                v = text if k == 0 or len(text) <= _KD_COLSPAN_REPEAT_MAX else ""
+                for r in range(1, rs):
+                    t["carry"][(ri + r, len(row))] = v
+                row.append(v)
+        elif tag == "tr" and t["rows"]:
+            self._carry(t)                      # 줄 끝에 걸친 세로 병합
+        elif tag == "table":
+            self.done.append([r for r in self.stack.pop()["rows"] if any(r)])
+
+
+def _kd_pipe_tables(md: str) -> str:
+    """HTML 표 블록을 파이프 표로 바꾼다. 셀 안 표는 부모 표 뒤에 둔다."""
+    out, buf, depth = [], [], 0
+    for ln in md.split("\n"):
+        if depth or ln.startswith("<table"):
+            buf.append(ln)
+            depth += ln.count("<table") - ln.count("</table>")
+            if depth > 0:
+                continue
+            parser = _KdTables()
+            parser.feed("\n".join(buf))
+            for n, rows in enumerate(t for t in reversed(parser.done) if t):   # 부모가 마지막에 닫힌다
+                width = max(map(len, rows))
+                rows = [r + [""] * (width - len(r)) for r in rows]
+                out += ([_KD_WALL, ""] if n else []) + [
+                    "| " + " | ".join(rows[0]) + " |", "|" + " --- |" * width,
+                    *("| " + " | ".join(r) + " |" for r in rows[1:]), ""]
+            buf, depth = [], 0
+        else:
+            out.append(ln)
+    return "\n".join(out + buf)
+
+
+def _kd_adapt(md: str, blocks: list[dict], include_images: bool) -> str:
+    """kordoc 마크다운의 제목을 다시 판정하고(서체 근거), 표·기호를 기존 후처리가 읽는 꼴로."""
     if not include_images:
         md = _KD_IMAGE.sub("<!-- image -->", md)
-    lines = _KD_ESCAPE.sub(r"\1", md).split("\n") + ["", ""]
-    out, i = [], 0
+    styles = _kd_heading_styles(blocks)
+    heads = [b for b in blocks if b.get("type") == "heading"]
+    lines = _kd_pipe_tables(_KD_ESCAPE.sub(r"\1", md)).split("\n") + ["", ""]
+    if sum(bool(_HEAD_RE.match(ln)) for ln in lines) != len(heads):
+        styles = None                           # 블록과 줄이 안 맞는다 — 서체 근거 없이 길이로만 본다
+    out, stack, i, h = [], [], 0, 0
     while i < len(lines) - 2:
         ln = lines[i]
-        if ln.startswith("|"):
-            ln = _KD_MARK.sub("", ln).replace("<br>", " ")
-            # 한 줄짜리 표 "| Ⅰ |  | 추진개요 |" = 번호 칸과 제목 칸으로 그린 장 제목 상자
-            cells = [c for c in _cells(ln) if c]
+        text, is_head, depth = None, False, 0
+        if m := _HEAD_RE.match(ln):
+            text, depth = m.group(2), len(m.group(1)) > 2
+            st = (heads[h].get("style") or {}) if styles is not None else {}
+            h += 1
+            is_head = (not _kd_item(text) and not _KD_NOTE.match(text) and len(text) <= _KD_HEAD_MAX
+                       and not text.startswith("<")
+                       and (styles is None or (round(st.get("fontSize") or 0), st.get("fontName")) in styles))
+        elif ln.startswith("|"):
+            # 한 줄짜리 표 "| Ⅰ |  | 추진개요 |" = 번호 칸과 제목 칸으로 그린 장 제목 상자.
             # ponytail: [번호, 내용] 두 칸뿐인 진짜 표가 행마다 끊겨 나오면 행이 제목이 된다
-            # (실측 8편에서 0건, 이 모양은 전부 제목 상자였다). 생기면 칸 너비를 본다.
+            # (실측 9편에서 0건, 이 모양은 전부 제목 상자였다). 생기면 칸 너비를 본다.
+            cells = list(dict.fromkeys(c for c in _cells(ln) if c))
             if (_TABLE_SEP.match(lines[i + 1]) and not lines[i + 2].startswith("|")
                     and len(cells) == 2 and _NUM_ONLY.match(cells[0])):
-                text = " ".join(cells)
-                out.append("#" * (_head_level(text)[0] or 2) + " " + text)
-                i += 2
-                continue
-        elif ln[:1] != "-" and _HEAD_SYMBOL.match(ln):
-            ln = "- " + ln                  # 기호로 시작하는 문단 = 개조식 항목
-        out.append(_kd_demote(ln))
+                text, is_head = " ".join(cells), True
+                i += 1
+        elif ln[:1] not in ("", "-") and _kd_item(ln):
+            ln = "- " + ln                      # 기호로 시작하는 문단 = 개조식 항목
+        if is_head:
+            rank = next((n for n, rx in enumerate(_KD_NUMBERING) if rx.match(text)), None)
+            if rank is not None:
+                while stack and stack[-1] >= rank:
+                    stack.pop()
+                stack.append(rank)
+            ln = "#" * min(len(stack) + (rank is None), 6) + " " + text
+        elif text is not None:                  # 제목에서 내린 줄: 캡션은 문단, 나머지는 목록
+            ln = text if text.startswith("<") else (
+                "- " + text if _kd_item(text) else "  " * depth + "- " + text.removeprefix("-").lstrip())
+        out.append(ln)
         i += 1
     return "\n".join(out)
 
 
 def _kd_merge_tables(md: str) -> str:
     """빈 줄만 사이에 둔 **열 수가 같은** 표를 잇는다 — kordoc이 한 표를 행마다 끊어 낸다
-    (실측: 평가부문/가점/감점 3행이 표 3개). 셀 안 표 표지 줄은 경계로 남겨 부모·자식 표가
-    섞이지 않게 하고, 다 이은 뒤 지운다.
+    (실측: 평가부문/가점/감점 3행이 표 3개). 셀 안 표 경계 줄은 다 이은 뒤 지운다.
     ponytail: 우연히 붙어 있는 열 수 같은 별개 표도 이어진다. 문제가 보이면 열 너비 비교."""
     out = []
     lines = md.split("\n")
@@ -538,17 +642,21 @@ def _kd_merge_tables(md: str) -> str:
                 lines[i + 1] = None                             # 구분행은 버린다
                 continue
         out.append(ln)
-    return "\n".join(ln for ln in out if not _KD_MARK_LINE.match(ln))
+    return "\n".join(ln for ln in out if ln != _KD_WALL)
 
 
 def _convert_kordoc(pdf_path, out_dir: Path, md_path: Path, include_images: bool,
                     include_tables_csv: bool) -> tuple[int, int]:
-    subprocess.run(["kordoc", str(pdf_path), "-o", str(md_path), *_KORDOC_ARGS,
-                    *([] if include_images else ["--no-images"])],
+    json_path = out_dir / "doc.json"
+    subprocess.run(["kordoc", str(pdf_path), "-o", str(json_path), *_KORDOC_ARGS,
+                    *(["--image-refs"] if include_images else ["--no-images"])],
                    check=True, capture_output=True, timeout=1800)
-    raw = md_path.read_text(encoding="utf-8")
-    md = _kd_merge_tables(postprocess(fix_from_pdf(_kd_adapt(raw, include_images),
-                                                   pdf_lines(pdf_path))))
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    json_path.unlink()
+    # JSON의 그림 참조는 파일명뿐이다. 실제 저장 위치(images/<출력 이름>/)로 맞춘다.
+    data["markdown"] = re.sub(r"(!\[[^\]]*\]\()(?!images/)", r"\1images/doc/", data["markdown"])
+    md = _kd_merge_tables(postprocess(fix_from_pdf(
+        _kd_adapt(data["markdown"], data.get("blocks") or [], include_images), pdf_lines(pdf_path))))
     md_path.write_text(md, encoding="utf-8")
     tables, lines = [], md.split("\n")
     for i, ln in enumerate(lines):
@@ -562,7 +670,7 @@ def _convert_kordoc(pdf_path, out_dir: Path, md_path: Path, include_images: bool
             with open(out_dir / "tables" / f"table-{n:02d}.csv", "w", newline="",
                       encoding="utf-8-sig") as f:
                 csv.writer(f).writerows(rows)
-    return len(tables), len(_KD_IMAGE.findall(raw))
+    return len(tables), len(_KD_IMAGE.findall(data["markdown"]))
 
 
 def _usable_cpus() -> int:

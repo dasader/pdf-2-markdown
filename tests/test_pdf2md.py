@@ -1186,44 +1186,58 @@ def test_postprocess_collapses_toc_leaders():
 
 # ---- kordoc 엔진(시험) ----
 
-def test_kd_adapt_demotes_body_headings_and_keeps_real_ones():
-    long = "가" * 50
+def _kd_blocks(*heads):
+    """(제목 글, 크기, 서체) → kordoc JSON 블록. 본문 서체(15pt, body)로 긴 문단 하나를 깐다."""
+    return [{"type": "paragraph", "text": "가" * 300, "style": {"fontSize": 15, "fontName": "body"}}] + [
+        {"type": "heading", "text": t, "style": {"fontSize": size, "fontName": face}}
+        for t, size, face in heads]
+
+
+def test_kd_adapt_judges_headings_by_style_not_by_kordoc():
+    long = "나" * 70
+    blocks = _kd_blocks(
+        ("제1장 서론", 20, "bold"), ("제1절 배경", 17, "bold"), ("1. 필요성", 16, "bold"),
+        ("□ 목 적", 15, "body"),                  # 본문 서체 + 기호 → 항목
+        (long, 15, "body"),                        # 본문 서체 문장 → 항목
+        ("* 대표사례 각주", 12, "note"),           # 본문보다 작다 → 항목
+        ("제2절 범위", 17, "bold"),                # 상위 형식이 다시 나오면 수준이 돌아온다
+        ("요약", 16, "bold"))                      # 번호 없는 제목 → 직전 번호 제목의 아래
+    md = "\n".join(["# 제1장 서론", "## 제1절 배경", "### 1. 필요성", "### □ 목 적", f"### {long}",
+                    "### \\* 대표사례 각주", "## 제2절 범위", "## 요약",
+                    "ㅇ 기호로 시작하는 문단", "![image](image_001.png)"])
+    assert convert._kd_adapt(md, blocks, include_images=False).split("\n") == [
+        "# 제1장 서론", "## 제1절 배경", "### 1. 필요성", "- □ 목 적", f"  - {long}",
+        "  - \\* 대표사례 각주", "## 제2절 범위", "### 요약",
+        "- ㅇ 기호로 시작하는 문단", "<!-- image -->"]
+
+
+def test_kd_adapt_expands_html_tables_and_title_boxes():
     md = "\n".join([
-        "# 3.1. 수혜자 대상 정부지원 전달 체계",          # 번호 제목 — 유지
-        f"## {long}",                                      # 문장 길이 본문 → 목록
-        "### \\* 대표사례로 평가대상 기간 포함",           # 각주 → 들여쓴 목록
-        "### <평가대상 사업별 분석 결과>",                 # 표 캡션 → 문단
-        "### □ 목 적",                                     # 짧은 □ → 기호 뗀 제목
-        "### ㅇ 사업유형별 기준 마련",                     # 개조식 항목 → 목록(기호 유지)
-        "ㅇ 기호로 시작하는 문단",
-        "| 1 |  | 추진배경 |", "| --- | --- | --- |", "",  # 장 제목 상자 → 제목
-        "| 구분 | 값<br>둘 <!-- <table parent_id=\"t1\" child_id=\"t2\" /> --> |", "| --- | --- |",
-        "| 가 | <u>1\\~2</u> |",
-        "![image](image_001.png)",
-    ])
-    assert convert._kd_adapt(md, include_images=False).split("\n") == [
-        "# 3.1. 수혜자 대상 정부지원 전달 체계",
-        f"- {long}",
-        "  - \\* 대표사례로 평가대상 기간 포함",
-        "<평가대상 사업별 분석 결과>",
-        "### 목 적",
-        "- ㅇ 사업유형별 기준 마련",
-        "- ㅇ 기호로 시작하는 문단",
-        "## 1 추진배경", "",
-        "| 구분 | 값 둘 |", "| --- | --- |",
-        "| 가 | 1~2 |",
-        "<!-- image -->",
-    ]
+        "| Ⅰ |  | 추진개요 |", "| --- | --- | --- |", "",          # 장 제목 상자 → 제목
+        "<table>",
+        '<tr><th rowspan="2">구분</th><th colspan="2">착수<br>단계</th></tr>',
+        "<tr><td>계획</td><td>점검</td></tr>",
+        '<tr><td>사업</td><td>수립</td><td rowspan="2">1\\~2회</td></tr>',
+        "<tr><td>기관</td><td><u>수립</u><table><tr><td>안</td><td>밖</td></tr></table></td></tr>",
+        "</table>"])
+    assert convert._kd_adapt(md, [], include_images=False).split("\n") == [
+        "# Ⅰ 추진개요", "",
+        "| 구분 | 착수 단계 | 착수 단계 |", "| --- | --- | --- |",
+        "| 구분 | 계획 | 점검 |",
+        "| 사업 | 수립 | 1~2회 |",
+        "| 기관 | 수립 | 1~2회 |", "",              # 줄 끝 세로 병합까지 채운다
+        convert._KD_WALL, "",
+        "| 안 | 밖 |", "| --- | --- |", ""]
 
 
-def test_kd_merge_tables_same_width_only_and_marker_is_a_wall():
+def test_kd_merge_tables_same_width_only_and_wall_holds():
     rows = ["| 가점 | 2점 |", "| --- | --- |", "", "| 감점 | 1점 |", "| --- | --- |"]
     assert convert._kd_merge_tables("\n".join(rows)).split("\n") == [
         "| 가점 | 2점 |", "| --- | --- |", "| 감점 | 1점 |"]
     wide = rows[:3] + ["| 가 | 나 | 다 |", "| --- | --- | --- |"]
     assert convert._kd_merge_tables("\n".join(wide)) == "\n".join(wide)
-    child = rows[:3] + ['<!-- <table id="t2" parent_id="t1" /> -->'] + rows[3:]
-    assert convert._kd_merge_tables("\n".join(child)).split("\n") == rows   # 표지만 지운다
+    child = rows[:3] + [convert._KD_WALL] + rows[3:]
+    assert convert._kd_merge_tables("\n".join(child)).split("\n") == rows   # 경계만 지운다
 
 
 def test_opts_hash_separates_engines(monkeypatch):
