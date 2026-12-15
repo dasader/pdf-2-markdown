@@ -1,6 +1,9 @@
-fastapi
-uvicorn[standard]
-python-multipart
+# 네트워크에 직접 닿는 쪽. 고정해야 보안 점검(OSV)이 버전을 보고 검사할 수 있다.
+# starlette는 fastapi의 간접 의존성이지만 요청을 실제로 파싱하는 게 이쪽이라 함께 적는다.
+fastapi==0.168.1
+starlette==1.10.0
+uvicorn[standard]==0.57.0
+python-multipart==0.0.34
 
 # docling은 2.111에 고정한다(2026-12 점검, 최신 2.156).
 # 2.156(+docling-ibm-models 4.0.5, docling-core 2.109.0, docling-parse 7.28.0)을 공문서
@@ -11,6 +14,10 @@ python-multipart
 # 원래 사유였던 torch.compile 기본 켜짐은 2.120.3에서 꺼졌다 — 그 사유는 더 없다.
 # 2.111에 미패치 보안 권고(2.154까지 34건)는 전부 PDF 외 백엔드·CLI라 convert.py의
 # allowed_formats=[PDF]로 막는다. PDF 경로 권고가 나오면 다시 본다.
+# 2026-12-15 보안 점검이 짚은 10건(2.132.0에서 해소)도 하나씩 확인했다: OpenDocument·
+# HTML/JATS/ODS·METS-GBS·DoclingDocument JSON·TikZ 백엔드, 원격 이미지 fetch, 플러그인
+# 로딩 — PDF 변환 경로는 없다. 2.132는 docling-ibm-models>=4.0.2를 요구해 아래 핀과
+# 같이 못 쓴다 = 올리면 위 실측의 메모리 증가를 그대로 받는다.
 # 올릴 땐: CONVERTER_REV 올리고, bench/quality.py로 같은 묶음을 다시 잰다.
 docling==2.111.0
 # 출력을 바꾸는 의존성도 고정한다. docling의 제약이 느슨해(docling-parse <8,>=7 등)
@@ -27,3 +34,11 @@ docling-core==2.106.0
 docling-ibm-models==3.15.0
 torch==2.15.0
 transformers==5.22.2
+# pillow는 docling-ibm-models 3.x가 <13으로 묶는다. 12.3.0에는 13.0.0에서 고쳐진 권고가
+# 62건(디코더 힙 오버플로 등) 있는데, 전부 "신뢰할 수 없는 이미지 바이트를 Pillow가 푸는"
+# 경로다. 이 서비스에서 Pillow는 pdfium이 그린 페이지 비트맵(frombuffer)과 PNG 저장에만
+# 쓰인다 — docling 백엔드가 docling-parse를 include_bitmap_bytes=False로 부르므로 PDF에
+# 박힌 JPEG/JP2를 Pillow로 풀지 않는다(docling/backend/docling_parse_backend.py).
+# 13으로 가려면 docling-ibm-models 4.x = docling 2.132 이상이 필요하다(위 실측 참고).
+# 여기 적어 두는 이유: 간접 의존성이라 점검 보고서에 안 잡히던 것을 보이게 하려고.
+pillow==12.3.0

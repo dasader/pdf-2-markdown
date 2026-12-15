@@ -14,6 +14,11 @@ services:
       # 형태여야 .env에 키만 있고 값이 빈 줄도 int() 예외 없이 기본값으로 떨어진다.
       PDF2MD_MAX_PAGES: "${PDF2MD_MAX_PAGES:-1000}"
       PDF2MD_MIN_TEXT_CHARS: "${PDF2MD_MIN_TEXT_CHARS:-10}"
+    # 파서가 뚫려도 번질 곳을 줄인다. 컨테이너 root는 capability 없이도 자기 소유인
+    # /data(도커가 root로 만든 ./data)를 읽고 쓴다. ./data를 다른 사용자로 만들어 뒀다면
+    # 쓰기가 막히니 chown root 하거나 이 두 줄을 빼라.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     mem_limit: 2g
     restart: unless-stopped
 
@@ -26,6 +31,14 @@ services:
     # 실측 peak: 11p 2.0GB / 51p 2.6GB / 178p·표87개 3.9GB(그림 크롭 포함).
     # 3g면 178p 보고서가 OOM으로 죽는다. 한 페이지에 이미지 객체가 수십만 개인
     # 병리적 문서는 6.1GB를 써 5g로도 못 살린다 — worker가 재시도 없이 실패시킨다.
+    # 파서가 뚫려도 번질 곳을 줄인다. 컨테이너 root는 capability 없이도 자기 소유인
+    # /data(도커가 root로 만든 ./data)를 읽고 쓴다. ./data를 다른 사용자로 만들어 뒀다면
+    # 쓰기가 막히니 chown root 하거나 이 두 줄을 빼라.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # 워커는 신뢰할 수 없는 PDF를 푸는 유일한 곳이고 네트워크가 필요 없다(잡은 /data의
+    # SQLite로 받는다). 모델은 이미지에 들어 있고 HF_HUB_OFFLINE=1(Dockerfile)로 조회도 끈다.
+    network_mode: none
     mem_limit: 5g
     # memswap_limit 미지정 시 도커가 mem_limit×2(=10g)를 잡는다 — 호스트 swap이
     # 4GB뿐이라 못 쓰는 천장인 데다, 변환이 swap으로 밀리면 워커 1개짜리 큐가
